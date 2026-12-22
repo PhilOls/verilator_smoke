@@ -1,0 +1,9 @@
+set en 0
+tick
+set rst_n 0
+tick
+set rst_n 1
+set en 1
+# 2 additionnal ticks
+tick
+tick

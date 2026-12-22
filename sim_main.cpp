@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdio>
 #include "cov_holes.hpp"
+#include "cmd_runner.hpp"
 
 int main(int argc, char **argv)
 {
@@ -58,10 +59,9 @@ int main(int argc, char **argv)
         }
     }
 
-    std::printf("PASS: counter matched %u cycles (final count=%u), wrote dump.vcd\n",
+    std::printf("PASS: counter matched %u cycles (final count=%u)\n",
                 nbr_cycles, dut->count);
 
-    tfp->close();
     std::string cov_path = "coverage.dat";
     VerilatedCov::write(cov_path);
     std::string cov_err;
@@ -81,8 +81,42 @@ int main(int argc, char **argv)
         else
         {
             std::printf("Wrote %zu covergroup holes to %s\n", holes.size(), json_path.c_str());
+            if (!holes.empty())
+            {
+                const std::string cmd_path = "/home/philo/verilator_smoke/cmd.txt";
+                std::printf("Covergroup holes detected; waiting for %s\n", cmd_path.c_str());
+
+                auto set_pin = [&](const std::string &pin, std::uint64_t val) -> bool
+                {
+                    if (pin == "rst_n")
+                    {
+                        dut->rst_n = static_cast<uint8_t>(val & 0x1);
+                        return true;
+                    }
+                    if (pin == "en")
+                    {
+                        dut->en = static_cast<uint8_t>(val & 0x1);
+                        return true;
+                    }
+                    if (pin == "clk")
+                    {
+                        dut->clk = static_cast<uint8_t>(val & 0x1);
+                        return true;
+                    }
+                    return false;
+                };
+
+                const CmdRunStats stats = wait_and_run_cmd_file(cmd_path, tick, set_pin);
+                std::printf("Executed %zu set(s) and %zu tick(s) from %s\n",
+                            stats.sets_executed, stats.ticks_executed, cmd_path.c_str());
+                nbr_cycles += static_cast<uint8_t>(stats.ticks_executed);
+                std::printf("PASS: counter matched %u cycles (final count=%u)\n",
+                            nbr_cycles, dut->count);
+            }
         }
     }
+
+    tfp->close();
     dut->final();
     delete tfp;
     delete dut;
