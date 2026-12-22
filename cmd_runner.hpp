@@ -1,136 +1,124 @@
 #pragma once
 
-#include <chrono>
 #include <cctype>
-#include <cstdint>
-#include <cstddef>
+#include <chrono>
 #include <cstdio>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
 #include <fstream>
-#include <sstream>
+#include <iostream>
 #include <string>
 #include <thread>
 
 struct CmdRunStats
 {
-    std::size_t ticks_executed = 0;
     std::size_t sets_executed = 0;
+    std::size_t ticks_executed = 0;
+    bool exit_requested = false;
 };
 
-namespace detail
+namespace cmd_runner
 {
-    inline bool parse_u64(const std::string &token, std::uint64_t &out)
-    {
-        if (token == "true")
-        {
-            out = 1;
-            return true;
-        }
-        if (token == "false")
-        {
-            out = 0;
-            return true;
-        }
-        if (token.empty())
-        {
-            return false;
-        }
-        char *end = nullptr;
-        const unsigned long long val = std::strtoull(token.c_str(), &end, 0);
-        if (end == token.c_str() || *end != '\0')
-        {
-            return false;
-        }
-        out = static_cast<std::uint64_t>(val);
-        return true;
-    }
-} // namespace detail
 
-template <typename TickFn, typename SetFn>
-inline CmdRunStats wait_and_run_cmd_file(const std::string &cmd_path,
-                                         TickFn &&tick_fn,
-                                         SetFn &&set_fn)
-{
-    while (true)
+    inline std::string trim_and_strip_comment(const std::string &raw)
     {
-        std::ifstream check(cmd_path);
-        if (check.good())
+        auto hash_pos = raw.find('#');
+        std::string s = (hash_pos == std::string::npos) ? raw : raw.substr(0, hash_pos);
+
+        size_t start = 0;
+        while (start < s.size() && std::isspace(static_cast<unsigned char>(s[start])))
         {
-            break;
+            ++start;
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        size_t end = s.size();
+        while (end > start && std::isspace(static_cast<unsigned char>(s[end - 1])))
+        {
+            --end;
+        }
+        return s.substr(start, end - start);
     }
 
-    std::ifstream in(cmd_path);
-    std::string line;
-    CmdRunStats stats;
-    std::size_t line_no = 0;
-
-    while (std::getline(in, line))
+    inline std::string to_lower_ascii(std::string s)
     {
-        ++line_no;
-        if (!line.empty() && line.back() == '\r')
+        for (char &ch : s)
         {
-            line.pop_back();
+            ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
         }
-        const auto start = line.find_first_not_of(" \t");
-        if (start == std::string::npos)
-        {
-            continue;
-        }
-        std::string trimmed = line.substr(start);
-        // Strip inline comments starting with '#'
-        const auto comment_pos = trimmed.find('#');
-        if (comment_pos != std::string::npos)
-        {
-            trimmed.erase(comment_pos);
-        }
-        const auto end = trimmed.find_last_not_of(" \t");
-        if (end == std::string::npos)
-        {
-            continue;
-        }
-        trimmed.erase(end + 1);
+        return s;
+    }
 
-        std::istringstream iss(trimmed);
-        std::string op;
-        iss >> op;
+    template <typename TickFn, typename SetFn>
+    inline CmdRunStats wait_and_run_cmd_file(
+        const std::filesystem::path &cmd_path,
+        TickFn &&on_tick,
+        SetFn &&on_set,
+        std::chrono::milliseconds poll_interval = std::chrono::milliseconds(50))
+    {
+        namespace fs = std::filesystem;
 
-        if (op == "tick")
+        while (!fs::exists(cmd_path))
         {
-            std::string extra;
-            if (iss >> extra)
-            {
-                std::fprintf(stderr, "WARN: %s:%zu ignoring unexpected arg '%s' on tick\n",
-                             cmd_path.c_str(), line_no, extra.c_str());
-            }
-            tick_fn();
-            ++stats.ticks_executed;
+            std::this_thread::sleep_for(poll_interval);
         }
-        else if (op == "set")
+
+        CmdRunStats stats{};
+        std::ifstream in(cmd_path);
+        std::string raw_line;
+
+        while (std::getline(in, raw_line))
         {
-            std::string pin;
-            std::string val_tok;
-            std::uint64_t val = 0;
-            if (!(iss >> pin >> val_tok) || !detail::parse_u64(val_tok, val))
+            std::string line = trim_and_strip_comment(raw_line);
+            if (line.empty())
             {
-                std::fprintf(stderr, "WARN: %s:%zu invalid set syntax (expected: set <pin> <0|1|val>)\n",
-                             cmd_path.c_str(), line_no);
                 continue;
             }
-            if (!set_fn(pin, val))
+
+            std::string lower = to_lower_ascii(line);
+            if (lower == "exit" || lower == "done")
             {
-                std::fprintf(stderr, "WARN: %s:%zu unknown primary input '%s'\n",
-                             cmd_path.c_str(), line_no, pin.c_str());
+                stats.exit_requested = true;
+                break;
+            }
+
+            if (line == "tick")
+            {
+                on_tick();
+                ++stats.ticks_executed;
                 continue;
             }
-            ++stats.sets_executed;
+
+            // Expected format: "set <signal> <0|1>"
+            if (line.rfind("set ", 0) == 0)
+            {
+                auto sp1 = line.find(' ', 4);
+                if (sp1 != std::string::npos)
+                {
+                    std::string sig = line.substr(4, sp1 - 4);
+                    std::string val_str = line.substr(sp1 + 1);
+                    if (val_str == "0" || val_str == "1")
+                    {
+                        std::uint64_t val = (val_str == "1") ? 1ULL : 0ULL;
+                        on_set(sig, val);
+                        ++stats.sets_executed;
+                        continue;
+                    }
+                }
+            }
+
+            std::cerr << "WARN: " << cmd_path.string() << ": unknown cmd '" << line << "'\n";
         }
-        else
-        {
-            std::fprintf(stderr, "WARN: %s:%zu unknown cmd '%s'\n",
-                         cmd_path.c_str(), line_no, op.c_str());
-        }
+
+        in.close();
+
+        std::error_code ec;
+        fs::remove(cmd_path, ec);
+
+        std::cout << "Executed " << stats.sets_executed << " set(s) and " << stats.ticks_executed
+                  << " tick(s) from " << cmd_path.string() << "\n";
+        std::fflush(stdout);
+
+        return stats;
     }
 
-    return stats;
-}
+} // namespace cmd_runner

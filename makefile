@@ -54,7 +54,7 @@ coverage-html: coverage
 	cd $(PROJ_DIR) && genhtml --output-directory $(COV_HTML) $(COV_INFO)
 
 clean:
-	rm -rf $(PROJ_DIR)/obj_dir $(PROJ_DIR)/dump.vcd $(COV_DIR)
+	rm -rf $(PROJ_DIR)/obj_dir $(PROJ_DIR)/dump.vcd $(COV_DIR) coverage.dat
 
 .PHONY: genhtml-install
 

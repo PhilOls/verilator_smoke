@@ -163,7 +163,7 @@ activemq-data/
 # Environments
 .envrc
 .venv
-env/
+.env/
 venv/
 ENV/
 env.bak/
@@ -233,3 +233,4 @@ __marimo__/
 .streamlit/secrets.toml
 
 # VSCode stuff
+.env

@@ -12,4 +12,11 @@ curl -fsSL https://ollama.com/install.sh | sh
 ollama pull gemma3:270m
 ollama serve gemma3:270m
 
+Langsmith tracing: smith.langchain.com + create an API key
+Configure langsmith tracing in .env + verify correct endpoint URL if needed
+
+LANGSMITH_TRACING=true
+LANGSMITH_API_KEY=lsv2_pt_...........
+LANGSMITH_PROJECT=verilator_smoke
+LANGSMITH_ENDPOINT=https://aws.api.smith.langchain.com
 

@@ -4,8 +4,26 @@
 #include "verilated_cov.h"
 #include <cstdint>
 #include <cstdio>
+#include <fstream>
+#include <string>
 #include "cov_holes.hpp"
 #include "cmd_runner.hpp"
+
+static bool cmd_file_has_exit(const std::string &path)
+{
+    std::ifstream ifs(path);
+    std::string line;
+    while (std::getline(ifs, line))
+    {
+        while (!line.empty() && (line.front() == ' ' || line.front() == '\t' || line.front() == '\r'))
+            line.erase(line.begin());
+        while (!line.empty() && (line.back() == ' ' || line.back() == '\t' || line.back() == '\r'))
+            line.pop_back();
+        if (line == "exit" || line == "EXIT")
+            return true;
+    }
+    return false;
+}
 
 int main(int argc, char **argv)
 {
@@ -18,8 +36,9 @@ int main(int argc, char **argv)
     tfp->open("dump.vcd");
 
     const std::string cov_path = "coverage.dat";
-    const std::string json_path1 = "/home/philo/verilator_smoke/cov/fcov_holes1.json";
-    const std::string json_path2 = "/home/philo/verilator_smoke/cov/fcov_holes2.json";
+    const std::string cov_dir = "/home/philo/verilator_smoke/cov";
+    int cov_json_idx = 1;
+    const std::string json_path1 = cov_dir + "/fcov_holes" + std::to_string(cov_json_idx) + ".json";
 
     vluint64_t sim_time = 0;
     dut->clk = 0;
@@ -63,8 +82,8 @@ int main(int argc, char **argv)
         }
     }
 
-    std::printf("PASS: counter matched %u cycles (final count=%u)\n",
-                nbr_cycles, dut->count);
+    std::printf("PASS: counter matched %u cycles (final count=0x%02x)\n",
+                nbr_cycles, static_cast<unsigned int>(dut->count & 0xFFu));
 
     VerilatedCov::write(cov_path);
     std::string cov_err;
@@ -86,8 +105,6 @@ int main(int argc, char **argv)
             if (!holes.empty())
             {
                 const std::string cmd_path = "/home/philo/verilator_smoke/cmd.txt";
-                std::printf("Covergroup holes detected; waiting for %s\n", cmd_path.c_str());
-
                 auto set_pin = [&](const std::string &pin, std::uint64_t val) -> bool
                 {
                     if (pin == "rst_n")
@@ -108,42 +125,50 @@ int main(int argc, char **argv)
                     return false;
                 };
 
-                const CmdRunStats stats = wait_and_run_cmd_file(cmd_path, tick, set_pin);
-                std::printf("Executed %zu set(s) and %zu tick(s) from %s\n",
-                            stats.sets_executed, stats.ticks_executed, cmd_path.c_str());
-                nbr_cycles += static_cast<uint8_t>(stats.ticks_executed);
-                VerilatedCov::write(cov_path);
-                std::string cov_err2;
-                const auto holes2 = find_covergroup_holes(cov_path, &cov_err2);
-                if (!cov_err2.empty())
+                for (;;)
                 {
-                    std::fprintf(stderr, "WARN: %s\n", cov_err2.c_str());
-                }
-                else
-                {
-                    std::printf("PASS: counter matched %u cycles (final count=%u)\n",
-                                nbr_cycles, dut->count);
-                    std::string json_err2;
-                    if (!write_covergroup_holes_json(json_path2, holes2, cov_path, &json_err2))
+                    std::printf("Covergroup holes detected; waiting for %s\n", cmd_path.c_str());
+                    const CmdRunStats stats = cmd_runner::wait_and_run_cmd_file(cmd_path, tick, set_pin);
+                    if (stats.exit_requested)
                     {
-                        std::fprintf(stderr, "WARN: %s\n", json_err2.c_str());
+                        break;
                     }
-                    else
+                    const bool want_exit = cmd_file_has_exit(cmd_path);
+                    std::remove(cmd_path.c_str());
+                    std::printf("Executed %zu set(s) and %zu tick(s) from %s\n",
+                                stats.sets_executed, stats.ticks_executed, cmd_path.c_str());
+                    nbr_cycles = static_cast<uint8_t>(nbr_cycles + stats.ticks_executed);
+                    VerilatedCov::write(cov_path);
+                    std::string cov_err_r;
+                    const auto holes_r = find_covergroup_holes(cov_path, &cov_err_r);
+                    if (!cov_err_r.empty())
                     {
-                        std::printf("Wrote %zu covergroup holes to %s\n", holes2.size(), json_path2.c_str());
-                        if (!holes2.empty())
-                        {
-                            std::printf("Covergroup holes detected");
-                        }
+                        std::fprintf(stderr, "WARN: %s\n", cov_err_r.c_str());
+                        break;
                     }
+
+                    std::printf("PASS: counter matched %u cycles (final count=0x%02x)\n",
+                                nbr_cycles, static_cast<unsigned int>(dut->count & 0xFFu));
+
+                    ++cov_json_idx;
+                    const std::string out_json = cov_dir + "/fcov_holes" + std::to_string(cov_json_idx) + ".json";
+                    std::string json_err_r;
+                    if (!write_covergroup_holes_json(out_json, holes_r, cov_path, &json_err_r))
+                    {
+                        std::fprintf(stderr, "WARN: %s\n", json_err_r.c_str());
+                        break;
+                    }
+                    std::printf("Wrote %zu covergroup holes to %s\n", holes_r.size(), out_json.c_str());
+                    if (holes_r.empty() || want_exit)
+                        break;
                 }
             }
         }
-
-        tfp->close();
-        dut->final();
-        delete tfp;
-        delete dut;
-        return 0;
     }
+
+    tfp->close();
+    dut->final();
+    delete tfp;
+    delete dut;
+    return 0;
 }
