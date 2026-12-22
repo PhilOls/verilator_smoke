@@ -1,11 +1,8 @@
-# Reset recovery (en=0)
+# 1. Reset to 0, then walk to 8 (mid) with en=1
 set rst_n 0
 set en 0
 tick
 set rst_n 1
-tick
-
-# 8 ticks with en=1 -> reaches count=8 (mid), then sample with en=0
 set en 1
 tick
 tick
@@ -15,10 +12,12 @@ tick
 tick
 tick
 tick
+
+# Sample <auto_0,mid> (count == 8, en == 0)
 set en 0
 tick
 
-# 7 more ticks with en=1 -> reaches count=15 (max_val), then sample with en=0
+# 2. Walk from 8 to 15 (max_val) with en=1
 set en 1
 tick
 tick
@@ -27,5 +26,11 @@ tick
 tick
 tick
 tick
+
+# Sample <auto_0,max_val> (count == 15, en == 0)
 set en 0
+tick
+
+# 3. Reset at max_val with en=0 to keep <auto_0,wrap_arc>
+set rst_n 0
 tick
