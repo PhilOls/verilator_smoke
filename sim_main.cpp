@@ -17,6 +17,10 @@ int main(int argc, char **argv)
     dut->trace(tfp, 99);
     tfp->open("dump.vcd");
 
+    const std::string cov_path = "coverage.dat";
+    const std::string json_path1 = "/home/philo/verilator_smoke/cov/fcov_holes1.json";
+    const std::string json_path2 = "/home/philo/verilator_smoke/cov/fcov_holes2.json";
+
     vluint64_t sim_time = 0;
     dut->clk = 0;
     dut->rst_n = 0;
@@ -62,7 +66,6 @@ int main(int argc, char **argv)
     std::printf("PASS: counter matched %u cycles (final count=%u)\n",
                 nbr_cycles, dut->count);
 
-    std::string cov_path = "coverage.dat";
     VerilatedCov::write(cov_path);
     std::string cov_err;
     const auto holes = find_covergroup_holes(cov_path, &cov_err);
@@ -72,15 +75,14 @@ int main(int argc, char **argv)
     }
     else
     {
-        const std::string json_path = "/home/philo/verilator_smoke/cov/fcov_holes.json";
         std::string json_err;
-        if (!write_covergroup_holes_json(json_path, holes, cov_path, &json_err))
+        if (!write_covergroup_holes_json(json_path1, holes, cov_path, &json_err))
         {
             std::fprintf(stderr, "WARN: %s\n", json_err.c_str());
         }
         else
         {
-            std::printf("Wrote %zu covergroup holes to %s\n", holes.size(), json_path.c_str());
+            std::printf("Wrote %zu covergroup holes to %s\n", holes.size(), json_path1.c_str());
             if (!holes.empty())
             {
                 const std::string cmd_path = "/home/philo/verilator_smoke/cmd.txt";
@@ -110,15 +112,38 @@ int main(int argc, char **argv)
                 std::printf("Executed %zu set(s) and %zu tick(s) from %s\n",
                             stats.sets_executed, stats.ticks_executed, cmd_path.c_str());
                 nbr_cycles += static_cast<uint8_t>(stats.ticks_executed);
-                std::printf("PASS: counter matched %u cycles (final count=%u)\n",
-                            nbr_cycles, dut->count);
+                VerilatedCov::write(cov_path);
+                std::string cov_err2;
+                const auto holes2 = find_covergroup_holes(cov_path, &cov_err2);
+                if (!cov_err2.empty())
+                {
+                    std::fprintf(stderr, "WARN: %s\n", cov_err2.c_str());
+                }
+                else
+                {
+                    std::printf("PASS: counter matched %u cycles (final count=%u)\n",
+                                nbr_cycles, dut->count);
+                    std::string json_err2;
+                    if (!write_covergroup_holes_json(json_path2, holes2, cov_path, &json_err2))
+                    {
+                        std::fprintf(stderr, "WARN: %s\n", json_err2.c_str());
+                    }
+                    else
+                    {
+                        std::printf("Wrote %zu covergroup holes to %s\n", holes2.size(), json_path2.c_str());
+                        if (!holes2.empty())
+                        {
+                            std::printf("Covergroup holes detected");
+                        }
+                    }
+                }
             }
         }
-    }
 
-    tfp->close();
-    dut->final();
-    delete tfp;
-    delete dut;
-    return 0;
+        tfp->close();
+        dut->final();
+        delete tfp;
+        delete dut;
+        return 0;
+    }
 }
