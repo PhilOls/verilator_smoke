@@ -1,0 +1,13 @@
+[project]
+name = "verilator-smoke"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = [
+    "black>=26.12.0",
+    "isort>=9.0.2",
+    "langchain>=1.7.1",
+    "langchain-ollama>=1.2.0",
+    "python-dotenv>=1.2.4",
+]
