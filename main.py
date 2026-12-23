@@ -17,6 +17,7 @@ import httpx
 from dotenv import load_dotenv
 from langchain_ollama import ChatOllama
 from langchain_openai import ChatOpenAI
+from langchain_mistralai import ChatMistralAI
 from langsmith import Client, traceable
 from openai import APIConnectionError, APITimeoutError, RateLimitError
 from pydantic import BaseModel, Field
@@ -122,6 +123,9 @@ def is_openai_model(model_name: str) -> bool:
     name = model_name.strip().lower()
     return name.startswith(("gpt-", "o1", "o3", "o4", "openai/"))
 
+def is_mistral_model(model_name: str) -> bool:
+    name = model_name.strip().lower()
+    return name.startswith(("mistral-", "mistral/", "devstral", "magistral"))
 
 def build_structured_llm(
     model_name: str,
@@ -141,6 +145,13 @@ def build_structured_llm(
             use_responses_api=True,
             reasoning={"effort": reasoning_effort},
             default_headers=headers or None,
+        )
+        return llm.with_structured_output(CmdPlan, method="json_schema", strict=True)
+    elif is_mistral_model(model_name):
+        llm = ChatMistralAI(
+            model=model_name,
+            timeout=120.0,
+            temperature=temperature
         )
         return llm.with_structured_output(CmdPlan, method="json_schema", strict=True)
 
@@ -558,15 +569,18 @@ def compose_cmd_file(
     reachability_rules = (
         "Audit rule: check whether every open hole's required state/transition/cross "
         "preconditions can occur under the RTL update logic. Mark unreachable=true if "
-        "any required condition is impossible (including cross/transition combinations "
-        "that cannot co-occur). Set all_remaining_unreachable=true and cmds=[] if no "
-        "reachable holes remain."
+        "a hole is impossible under RTL/fcov guards OR confirmed stuck across rounds by "
+        "Verilator's cross-bin accounting (0 hit delta despite parent/related activity). "
+        "Do NOT include 'exit' in cmds while any reachable hole remains. "
+        "Only output cmds=['exit'] (or cmds=[]) with all_remaining_unreachable=true "
+        "when NO reachable open holes remain."
     )
 
     prompt = (
         "Objective is to close all reachable open coverage holes in the DUT.\n"
         f"{reachability_rules}\n"
-        "Allowed: 'set rst_n 0', 'set rst_n 1', 'set en 0', 'set en 1', 'tick', 'exit'.\n"
+        "Allowed: 'set rst_n 0', 'set rst_n 1', 'set en 0', 'set en 1', 'tick'. "
+        "Use 'exit' ONLY as the sole command when all remaining holes are closed or unreachable.\n"
         f"Hint: {hints}\n\n"
         f"Known unreachable holes (carry-forward): {json.dumps(known_unreachable_payload)}\n\n"
         + (

@@ -28,6 +28,8 @@
             "default": "gemma3:12b",
             "options": [
                 "gpt-6.2-sol",
+                "mistral-large-latest",
+                "mistral-small-latest",
                 "gemma3:4b",
                 "gemma3:12b",
                 "deepseek-r1:8b"
