@@ -413,7 +413,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Max rounds on the live DUT (default: 8; 0 = unlimited until 0 holes, exit, or Ctrl-C).",
     )
     parser.add_argument("--hint-level", type=int, choices=(0, 1, 2), default=0)
-    parser.add_argument("--model", type=str, default="gpt-6-sol")
+    parser.add_argument("--model", type=str, default="gpt-6.2-sol")
+    #parser.add_argument("--model", type=str, default="deepseek-r1:8b")
+    #parser.add_argument("--model", type=str, default="gemma3:12b")
     parser.add_argument(
         "--reasoning-effort",
         type=str,

@@ -1,3 +1,11 @@
+wsl:
+Increase mem for wsl
+
+@"
+[wsl2]
+memory=12GB
+swap=4GB
+"@ | Set-Content -Path "$env:USERPROFILE\.wslconfig" -Encoding utf8
 
 
 Install uv
