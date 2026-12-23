@@ -41,6 +41,27 @@ EXPAND_RE = re.compile(
     re.I,
 )
 
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Persistent Verilator coverage driver.")
+    parser.add_argument(
+        "--rounds",
+        type=int,
+        default=8,
+        help="Max rounds on the live DUT (default: 8; 0 = unlimited until 0 holes, exit, or Ctrl-C).",
+    )
+    parser.add_argument("--hint-level", type=int, choices=(0, 1, 2), default=0)
+    parser.add_argument("--model", type=str, default="gemma3:12b")
+    parser.add_argument(
+        "--reasoning-effort",
+        type=str,
+        choices=("minimal", "low", "medium", "high"),
+        default="medium",
+        help="Reasoning effort for OpenAI reasoning models (default: medium).",
+    )
+    parser.add_argument("--num-ctx", type=int, default=2048)
+    return parser.parse_args(argv)
+
+
 
 class CmdPlan(BaseModel):
     cmds: list[str] = Field(
@@ -404,29 +425,6 @@ def _drain_sim_stdout(proc: subprocess.Popen[str]) -> None:
             print(f"[sim] {text}", flush=True)
 
 
-def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Persistent Verilator coverage driver.")
-    parser.add_argument(
-        "--rounds",
-        type=int,
-        default=8,
-        help="Max rounds on the live DUT (default: 8; 0 = unlimited until 0 holes, exit, or Ctrl-C).",
-    )
-    parser.add_argument("--hint-level", type=int, choices=(0, 1, 2), default=0)
-    parser.add_argument("--model", type=str, default="gpt-6.2-sol")
-    #parser.add_argument("--model", type=str, default="deepseek-r1:8b")
-    #parser.add_argument("--model", type=str, default="gemma3:12b")
-    parser.add_argument(
-        "--reasoning-effort",
-        type=str,
-        choices=("minimal", "low", "medium", "high"),
-        default="medium",
-        help="Reasoning effort for OpenAI reasoning models (default: medium).",
-    )
-    parser.add_argument("--num-ctx", type=int, default=2048)
-    return parser.parse_args(argv)
-
-
 @traceable(run_type="chain", name="verilator_cov_session", client=LS_CLIENT)
 def run_session(args: argparse.Namespace) -> dict[str, Any]:
     clear_stale_cmd_files()
@@ -579,6 +577,19 @@ def run_session(args: argparse.Namespace) -> dict[str, Any]:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    print(f"[main] Starting Verilator coverage session", flush=True)
+    print("[args]")
+    for key, value in sorted(vars(args).items()):
+        print(f"  --{key.replace('_', '-')}={value!r}")
+
+    repo_dir = Path(__file__).resolve().parent
+    make_cmd = ["make", "clean", "compile"]
+    print(f"[prep] Running {' '.join(make_cmd)} in {repo_dir}")
+    proc = subprocess.run(make_cmd, cwd=repo_dir, check=False)
+    if proc.returncode != 0:
+        print(f"[error] {' '.join(make_cmd)} failed with exit code {proc.returncode}")
+        return proc.returncode
+
     if not SIM_BIN.exists():
         print(f"Binary not found: {SIM_BIN}", file=sys.stderr)
         return 2
