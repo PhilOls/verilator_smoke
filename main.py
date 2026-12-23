@@ -15,7 +15,9 @@ from typing import Any
 import httpx
 from dotenv import load_dotenv
 from langchain_ollama import ChatOllama
+from langchain_openai import ChatOpenAI
 from langsmith import Client, traceable
+from openai import APIConnectionError, APITimeoutError, RateLimitError
 from pydantic import BaseModel, Field
 
 load_dotenv(override=True)
@@ -29,6 +31,9 @@ COV_DIR = BASE_DIR / "cov"
 ARCHIVE_DIR = COV_DIR / "history"
 CMD_FILE = BASE_DIR / "cmd.txt"
 CMD_FALLBACK = BASE_DIR / "cmd.txt.fallback"
+
+COUNTER_SV = BASE_DIR / "counter.sv"
+COUNTER_FCOV_SVH = BASE_DIR / "counter_fcov.svh"
 
 VALID_CMD_RE = re.compile(r"^(?:exit|DONE|tick|set\s+(?:rst_n|en)\s+[01])$")
 EXPAND_RE = re.compile(
@@ -51,13 +56,28 @@ def flush_langsmith_tracers(timeout: float | None = None) -> None:
     LS_CLIENT.flush(timeout=timeout)
 
 
+def is_openai_model(model_name: str) -> bool:
+    name = model_name.strip().lower()
+    return name.startswith(("gpt-", "o1", "o3", "o4", "openai/"))
+
+
 def build_structured_llm(
     model_name: str,
     temperature: float = 0.0,
     num_ctx: int = 2048,
     keep_alive: str = "10m",
+    reasoning_effort: str = "medium",
 ):
     timeout = httpx.Timeout(connect=10.0, read=120.0, write=30.0, pool=10.0)
+    if is_openai_model(model_name):
+        llm = ChatOpenAI(
+            model=model_name,
+            timeout=120.0,
+            use_responses_api=True,
+            reasoning={"effort": reasoning_effort},
+        )
+        return llm.with_structured_output(CmdPlan, method="json_schema", strict=True)
+
     llm = ChatOllama(
         model=model_name,
         temperature=temperature,
@@ -101,9 +121,16 @@ def invoke_with_retry(
                     "metadata": attempt_meta,
                 },
             )
-        except (httpx.RemoteProtocolError, httpx.ConnectError, httpx.ReadError) as exc:
+        except (
+            httpx.RemoteProtocolError,
+            httpx.ConnectError,
+            httpx.ReadError,
+            APIConnectionError,
+            APITimeoutError,
+            RateLimitError,
+        ) as exc:
             last_exc = exc
-            print(f"[warn] Ollama transport error (try {attempt}/{retries}): {exc}")
+            print(f"[warn] LLM transport error (try {attempt}/{retries}): {exc}")
             time.sleep(0.5 * attempt)
     assert last_exc is not None
     raise last_exc
@@ -297,46 +324,34 @@ def compose_cmd_file(
     run_config: dict[str, Any] | None = None,
 ) -> tuple[str, int, list[str]]:
     holes_json = holes_path.read_text(encoding="utf-8")
-    few_shot_example = json.dumps(
-        {
-            "cmds": [
-                "set rst_n 1",
-                "set en 1",
-                "tick",
-                "tick",
-                "tick",
-                "tick",
-                "tick",
-                "tick",
-                "tick",
-                "tick",
-            ]
-        },
-        indent=2,
-    )
+    rtl_text = COUNTER_SV.read_text(encoding="utf-8") if COUNTER_SV.exists() else ""
+    fcov_text = COUNTER_FCOV_SVH.read_text(encoding="utf-8") if COUNTER_FCOV_SVH.exists() else ""
+
     hints = {
         0: "No extra hints.",
         1: "rst_n=0 resets; rst_n=1 runs; en=1 advances; en=0 holds.",
         2: (
-            "Simulation is CONTINUOUS—do NOT reset unless needed to recover. "
-            "rst_n and en are sticky latches across ticks; never repeat 'set en 1' "
-            "or 'set rst_n 1' without an opposite value in between. Emit consecutive "
-            "'tick' entries as individual strings.\n"
-            f"Example CmdPlan:\n{few_shot_example}"
+            "Objective is to close all open coverage holes in the DUT counter. "
+            "Set 'rst_n' and 'en' according to the state each open coverage hole needs. "
+            "Vary their combinations across rounds—such as active counting (rst_n=1, en=1), "
+            "hold (rst_n=1, en=0), and brief reset pulses (rst_n=0)—followed by "
+            "consecutive 'tick' entries (8-16 per round)."
         ),
     }[hint_level]
 
-    prompt_parts = [
-        "Generate the next command chunk in `cmds` for the ALREADY-RUNNING simulator.",
-        "Allowed: 'set rst_n 0', 'set rst_n 1', 'set en 0', 'set en 1', 'tick', 'exit'.",
-        f"Hint: {hints}",
-        f"Current open coverage holes:\n{holes_json}",
-    ]
-    if prior_feedback is not None:
-        prompt_parts.append(
-            "Previous round feedback:\n" + json.dumps(prior_feedback, indent=2)
+    prompt = (
+        "Generate the next command chunk in `cmds` for the ALREADY-RUNNING simulator.\n"
+        "Allowed: 'set rst_n 0', 'set rst_n 1', 'set en 0', 'set en 1', 'tick', 'exit'.\n"
+        f"Hint: {hints}\n\n"
+        f"DUT RTL (counter.sv):\n```systemverilog\n{rtl_text.strip()}\n```\n\n"
+        f"Coverage definitions (counter_fcov.svh):\n```systemverilog\n{fcov_text.strip()}\n```\n\n"
+        f"Current open coverage holes:\n{holes_json}\n"
+        + (
+            f"\nPrevious round feedback:\n{json.dumps(prior_feedback, indent=2)}\n"
+            if prior_feedback is not None
+            else ""
         )
-    prompt = "\n\n".join(prompt_parts)
+    )
 
     cmds: list[str] = []
 
@@ -394,11 +409,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--rounds",
         type=int,
-        default=4,
-        help="Max rounds on the live DUT (default: 4; 0 = unlimited until 0 holes, exit, or Ctrl-C).",
+        default=8,
+        help="Max rounds on the live DUT (default: 8; 0 = unlimited until 0 holes, exit, or Ctrl-C).",
     )
     parser.add_argument("--hint-level", type=int, choices=(0, 1, 2), default=2)
-    parser.add_argument("--model", type=str, default="gemma3:4b")
+    parser.add_argument("--model", type=str, default="gpt-6-sol")
+    parser.add_argument(
+        "--reasoning-effort",
+        type=str,
+        choices=("minimal", "low", "medium", "high"),
+        default="medium",
+        help="Reasoning effort for OpenAI reasoning models (default: medium).",
+    )
     parser.add_argument("--num-ctx", type=int, default=2048)
     return parser.parse_args(argv)
 
@@ -457,13 +479,19 @@ def run_session(args: argparse.Namespace) -> dict[str, Any]:
                 repeat_streak = 0
 
             temp = select_temperature(prior_feedback, repeat_streak)
-            llm = build_structured_llm(args.model, temperature=temp, num_ctx=args.num_ctx)
+            llm = build_structured_llm(
+                args.model,
+                temperature=temp,
+                num_ctx=args.num_ctx,
+                reasoning_effort=args.reasoning_effort,
+            )
             run_config = {
                 "run_name": f"llm_cov_{cov_idx}",
                 "tags": ["verilator_smoke", "persistent_sim", f"cov:{cov_idx}"],
                 "metadata": {
                     "cov_idx": cov_idx,
                     "model": args.model,
+                    "reasoning_effort": args.reasoning_effort,
                     "num_ctx": args.num_ctx,
                     "temperature": temp,
                     "repeat_streak": repeat_streak,
@@ -484,6 +512,7 @@ def run_session(args: argparse.Namespace) -> dict[str, Any]:
                         "cov_idx": cov_idx,
                         "hole_count": count,
                         "holes_file": holes_path.name,
+                        "reasoning_effort": args.reasoning_effort,
                         "temperature": temp,
                         "repeat_streak": repeat_streak,
                     },
@@ -523,6 +552,14 @@ def run_session(args: argparse.Namespace) -> dict[str, Any]:
             if exit_reason == "process_exited":
                 exit_reason = "round_cap_or_loop_end"
 
+        final_holes_str = (
+            str(last_hole_count) if last_hole_count is not None else "unknown"
+        )
+        print(
+            f"[done] Exiting ({exit_reason}); final coverage holes: {final_holes_str}",
+            flush=True,
+        )
+
         rc = proc.wait(timeout=30)
         return {
             "returncode": rc,
@@ -550,6 +587,7 @@ def main(argv: list[str] | None = None) -> int:
             langsmith_extra={
                 "metadata": {
                     "model": args.model,
+                    "reasoning_effort": args.reasoning_effort,
                     "num_ctx": args.num_ctx,
                     "hint_level": args.hint_level,
                     "rounds_cap": args.rounds,

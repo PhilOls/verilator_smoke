@@ -135,8 +135,6 @@ int main(int argc, char **argv)
                     }
                     const bool want_exit = cmd_file_has_exit(cmd_path);
                     std::remove(cmd_path.c_str());
-                    std::printf("Executed %zu set(s) and %zu tick(s) from %s\n",
-                                stats.sets_executed, stats.ticks_executed, cmd_path.c_str());
                     nbr_cycles = static_cast<uint8_t>(nbr_cycles + stats.ticks_executed);
                     VerilatedCov::write(cov_path);
                     std::string cov_err_r;
