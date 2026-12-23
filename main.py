@@ -331,7 +331,6 @@ def compose_cmd_file(
         0: "No extra hints.",
         1: "rst_n=0 resets; rst_n=1 runs; en=1 advances; en=0 holds.",
         2: (
-            "Objective is to close all open coverage holes in the DUT counter. "
             "Set 'rst_n' and 'en' according to the state each open coverage hole needs. "
             "Vary their combinations across rounds—such as active counting (rst_n=1, en=1), "
             "hold (rst_n=1, en=0), and brief reset pulses (rst_n=0)—followed by "
@@ -340,6 +339,7 @@ def compose_cmd_file(
     }[hint_level]
 
     prompt = (
+        "Objective is to close all open coverage holes in the DUT counter. "
         "Generate the next command chunk in `cmds` for the ALREADY-RUNNING simulator.\n"
         "Allowed: 'set rst_n 0', 'set rst_n 1', 'set en 0', 'set en 1', 'tick', 'exit'.\n"
         f"Hint: {hints}\n\n"
@@ -412,7 +412,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=8,
         help="Max rounds on the live DUT (default: 8; 0 = unlimited until 0 holes, exit, or Ctrl-C).",
     )
-    parser.add_argument("--hint-level", type=int, choices=(0, 1, 2), default=2)
+    parser.add_argument("--hint-level", type=int, choices=(0, 1, 2), default=0)
     parser.add_argument("--model", type=str, default="gpt-6-sol")
     parser.add_argument(
         "--reasoning-effort",
